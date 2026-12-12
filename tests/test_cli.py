@@ -26,3 +26,20 @@ def test_summarize_frame_describes_a_valid_frame() -> None:
 
 def test_summarize_frame_reports_malformed_input_without_raising() -> None:
     assert "malformed" in summarize_frame(b"\x00\x01")
+
+def _arp_frame(payload: bytes) -> bytes:
+    return bytes.fromhex("ffffffffffff" "001122334455" "0806") + payload
+
+
+def test_summarize_frame_decodes_arp_request() -> None:
+    from tests.test_arp import make_arp  # reuse the packet builder
+
+    line = summarize_frame(_arp_frame(make_arp() + bytes(18)))
+    assert line == (
+        "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  ARP  who has 192.168.1.1? tell 192.168.1.10"
+    )
+
+
+def test_summarize_frame_survives_a_truncated_arp_payload() -> None:
+    line = summarize_frame(_arp_frame(b"\x00\x01\x08\x00"))
+    assert "bad ARP" in line

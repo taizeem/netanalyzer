@@ -9,7 +9,9 @@ from netanalyzer.capture import (
     open_capture_socket,
 )
 from netanalyzer.hexdump import hexdump
-from netanalyzer.ethernet import MalformedFrameError, format_mac, parse_ethernet
+from netanalyzer.arp import ArpError, parse_arp
+from netanalyzer.ethernet import EtherType, MalformedFrameError, format_mac, parse_ethernet
+
 
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
 
@@ -28,15 +30,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 def summarize_frame(data: bytes) -> str:
-    """One-line Ethernet summary; never raises on malformed input."""
+    """One-line summary of a frame; never raises on malformed input."""
     try:
         frame = parse_ethernet(data)
     except MalformedFrameError as exc:
         return f"[malformed: {exc}]"
-    return (
+
+    summary = (
         f"{format_mac(frame.src_mac)} -> {format_mac(frame.dst_mac)}  "
         f"{frame.ethertype_name}"
     )
+    if frame.ethertype == EtherType.ARP:
+        try:
+            summary += f"  {parse_arp(frame.payload).summary}"
+        except ArpError as exc:
+            summary += f"  [bad ARP: {exc}]"
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
