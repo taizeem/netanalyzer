@@ -9,6 +9,7 @@ from netanalyzer.capture import (
     open_capture_socket,
 )
 from netanalyzer.hexdump import hexdump
+from netanalyzer.ethernet import MalformedFrameError, format_mac, parse_ethernet
 
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
 
@@ -25,6 +26,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-interfaces", action="store_true", help="list interfaces and exit"
     )
     return parser
+
+def summarize_frame(data: bytes) -> str:
+    """One-line Ethernet summary; never raises on malformed input."""
+    try:
+        frame = parse_ethernet(data)
+    except MalformedFrameError as exc:
+        return f"[malformed: {exc}]"
+    return (
+        f"{format_mac(frame.src_mac)} -> {format_mac(frame.dst_mac)}  "
+        f"{frame.ethertype_name}"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
             for packet in capture_packets(sock, args.count):
                 captured += 1
                 when = datetime.fromtimestamp(packet.timestamp).strftime("%H:%M:%S.%f")
-                print(f"{captured:>5}  {when}  {packet.interface:<10} {len(packet.data):>6} bytes")
+                print(
+                    f"{captured:>5}  {when}  {packet.interface:<10} "
+                    f"{len(packet.data):>6} bytes  {summarize_frame(packet.data)}"
+                )
                 if args.hex:
                     for line in hexdump(packet.data[:HEX_DUMP_LIMIT]).splitlines():
                         print(f"        {line}")

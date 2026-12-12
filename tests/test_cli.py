@@ -1,6 +1,7 @@
 import pytest
 
 from netanalyzer.__main__ import main
+from netanalyzer.__main__ import summarize_frame
 
 
 def test_list_interfaces_prints_loopback(capsys: pytest.CaptureFixture[str]) -> None:
@@ -17,3 +18,11 @@ def test_count_below_one_is_rejected() -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(["--count", "0"])
     assert exc_info.value.code == 2  # argparse's exit code for usage errors
+
+def test_summarize_frame_describes_a_valid_frame() -> None:
+    frame = bytes.fromhex("ffffffffffff" "001122334455" "0806") + bytes(28)
+    assert summarize_frame(frame) == "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  ARP"
+
+
+def test_summarize_frame_reports_malformed_input_without_raising() -> None:
+    assert "malformed" in summarize_frame(b"\x00\x01")
