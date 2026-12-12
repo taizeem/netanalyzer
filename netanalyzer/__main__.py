@@ -12,6 +12,9 @@ from netanalyzer.hexdump import hexdump
 from netanalyzer.arp import ArpError, parse_arp
 from netanalyzer.ethernet import EtherType, MalformedFrameError, format_mac, parse_ethernet
 
+from netanalyzer.ipv4 import IPv4Error, parse_ipv4
+from netanalyzer.ipv6 import IPv6Error, parse_ipv6
+
 
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
 
@@ -29,6 +32,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     return parser
 
+def _summarize_arp(payload: bytes) -> str:
+    try:
+        return parse_arp(payload).summary
+    except ArpError as exc:
+        return f"[bad ARP: {exc}]"
+
+
+def _summarize_ipv4(payload: bytes) -> str:
+    try:
+        packet = parse_ipv4(payload)
+    except IPv4Error as exc:
+        return f"[bad IPv4: {exc}]"
+    text = f"{packet.src} -> {packet.dst}  {packet.protocol_name}  ttl={packet.ttl}"
+    if packet.is_fragment:
+        text += (
+            f"  fragment(id={packet.identification}, "
+            f"offset={packet.fragment_offset}, more={packet.more_fragments})"
+        )
+    if not packet.checksum_ok:
+        text += "  [bad checksum]"
+    return text
+
+
+def _summarize_ipv6(payload: bytes) -> str:
+    try:
+        packet = parse_ipv6(payload)
+    except IPv6Error as exc:
+        return f"[bad IPv6: {exc}]"
+    return f"{packet.src} -> {packet.dst}  {packet.next_header_name}  hlim={packet.hop_limit}"
+
+
 def summarize_frame(data: bytes) -> str:
     """One-line summary of a frame; never raises on malformed input."""
     try:
@@ -41,10 +75,11 @@ def summarize_frame(data: bytes) -> str:
         f"{frame.ethertype_name}"
     )
     if frame.ethertype == EtherType.ARP:
-        try:
-            summary += f"  {parse_arp(frame.payload).summary}"
-        except ArpError as exc:
-            summary += f"  [bad ARP: {exc}]"
+        summary += f"  {_summarize_arp(frame.payload)}"
+    elif frame.ethertype == EtherType.IPV4:
+        summary += f"  {_summarize_ipv4(frame.payload)}"
+    elif frame.ethertype == EtherType.IPV6:
+        summary += f"  {_summarize_ipv6(frame.payload)}"
     return summary
 
 
