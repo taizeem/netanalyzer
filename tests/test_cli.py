@@ -19,10 +19,10 @@ def test_count_below_one_is_rejected() -> None:
         main(["--count", "0"])
     assert exc_info.value.code == 2  # argparse's exit code for usage errors
 
-def test_summarize_frame_describes_a_valid_frame() -> None:
-    frame = bytes.fromhex("ffffffffffff" "001122334455" "0806") + bytes(28)
-    assert summarize_frame(frame) == "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  ARP"
-
+def test_summarize_frame_describes_a_non_arp_frame() -> None:
+    # IPv4 EtherType (0x0800): the payload is not decoded yet, so only the Ethernet line appears
+    frame = bytes.fromhex("ffffffffffff" "001122334455" "0800") + bytes(28)
+    assert summarize_frame(frame) == "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv4"
 
 def test_summarize_frame_reports_malformed_input_without_raising() -> None:
     assert "malformed" in summarize_frame(b"\x00\x01")
