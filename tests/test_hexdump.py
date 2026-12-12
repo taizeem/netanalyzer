@@ -9,8 +9,11 @@ def test_short_line_is_padded_so_ascii_column_aligns() -> None:
     line = hexdump(b"AB")
     assert line.startswith("00000000  41 42")
     assert line.endswith("  AB")
-    # Same total width as a full 16-byte row
-    assert len(line) == len(hexdump(bytes(16)).splitlines()[0])
+    
+    # The ASCII column must start at the same position as in a full 16-byte row.
+    # Line length minus the ASCII text length = where the ASCII column begins.
+    full_row = hexdump(bytes(16)).splitlines()[0]
+    assert len(line) - len("AB") == len(full_row) - 16
 
 
 def test_non_printable_bytes_become_dots() -> None:
