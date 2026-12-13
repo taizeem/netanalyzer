@@ -21,6 +21,7 @@ from netanalyzer.tcp import TcpError, TcpFlags, parse_tcp, parse_tcp_options
 from netanalyzer.transport import IPAddress, verify_transport_checksum
 from netanalyzer.udp import UdpError, parse_udp
 
+from netanalyzer.protocols import identify_icmp, identify_tcp, identify_udp
 
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
 
@@ -53,7 +54,7 @@ def _describe_tcp(src: IPAddress, dst: IPAddress, segment: bytes) -> str:
         f"{tcp.src_port} -> {tcp.dst_port} [{tcp.flag_string}] "
         f"seq={tcp.seq} ack={tcp.ack} win={tcp.window} len={len(tcp.payload)}"
     )
-    if tcp.flags & TcpFlags.SYN:  # handshake options (MSS, window scale...) are the interesting ones
+    if tcp.flags & TcpFlags.SYN:
         try:
             options = parse_tcp_options(tcp.options)
         except TcpError as exc:
@@ -61,6 +62,9 @@ def _describe_tcp(src: IPAddress, dst: IPAddress, segment: bytes) -> str:
         else:
             if options:
                 text += " opts=[" + ",".join(str(option) for option in options) + "]"
+    identification = identify_tcp(tcp.src_port, tcp.dst_port, tcp.payload)
+    if identification is not None:
+        text += f"  => {identification.label}"
     if not verify_transport_checksum(src, dst, IpProtocol.TCP, segment):
         text += " [bad tcp checksum]"
     return text
@@ -72,7 +76,9 @@ def _describe_udp(src: IPAddress, dst: IPAddress, segment: bytes) -> str:
     except UdpError as exc:
         return f"[bad UDP: {exc}]"
     text = f"{udp.src_port} -> {udp.dst_port} len={len(udp.payload)}"
-    # Over IPv4 a zero checksum means "not computed"; over IPv6 it is invalid.
+    identification = identify_udp(udp.src_port, udp.dst_port, udp.payload)
+    if identification is not None:
+        text += f"  => {identification.label}"
     unchecked = udp.checksum == 0 and isinstance(src, ipaddress.IPv4Address)
     if not unchecked and not verify_transport_checksum(
         src, dst, IpProtocol.UDP, segment[: udp.length]
@@ -86,6 +92,10 @@ def _summarize_transport(protocol: int, segment: bytes, src: IPAddress, dst: IPA
         return _describe_tcp(src, dst, segment)
     if protocol == IpProtocol.UDP:
         return _describe_udp(src, dst, segment)
+    if protocol == IpProtocol.ICMP:
+        return identify_icmp(segment).detail
+    if protocol == IpProtocol.ICMPV6:
+        return identify_icmp(segment, ipv6=True).detail
     return ""
 
 def _summarize_ipv4(payload: bytes) -> str:

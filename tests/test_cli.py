@@ -32,12 +32,11 @@ def test_summarize_frame_describes_an_undecoded_ethertype() -> None:
 def test_summarize_frame_decodes_ipv4() -> None:
     from tests.test_ipv4 import make_ipv4
 
-    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"x" * 20, proto=1) + bytes(6)))
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"x" * 20, proto=47) + bytes(6)))
     assert line == (
         "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv4  "
-        "192.168.1.10 -> 192.168.1.1  ICMP  ttl=64"
+        "192.168.1.10 -> 192.168.1.1  proto 47  ttl=64"
     )
-
 
 def test_summarize_frame_flags_ipv4_fragments_and_bad_checksums() -> None:
     from tests.test_ipv4 import make_ipv4
@@ -56,10 +55,10 @@ def test_summarize_frame_survives_a_truncated_ip_header() -> None:
 def test_summarize_frame_decodes_ipv6() -> None:
     from tests.test_ipv6 import make_ipv6
 
-    line = summarize_frame(_eth_frame("86dd", make_ipv6(next_header=58)))
+    line = summarize_frame(_eth_frame("86dd", make_ipv6(next_header=59)))
     assert line == (
         "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv6  "
-        "2001:db8::1 -> 2001:db8::2  ICMPv6  hlim=64"
+        "2001:db8::1 -> 2001:db8::2  IPv6-NoNxt  hlim=64"
     )
 
 def test_summarize_frame_reports_malformed_input_without_raising() -> None:
@@ -93,7 +92,7 @@ def test_summarize_frame_decodes_a_tcp_syn_with_options() -> None:
     assert line == (
         "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv4  "
         "192.168.1.10 -> 192.168.1.1  TCP  ttl=64  "
-        "51514 -> 443 [SYN] seq=1000 ack=0 win=64240 len=0 opts=[MSS=1460]"
+        "51514 -> 443 [SYN] seq=1000 ack=0 win=64240 len=0 opts=[MSS=1460]  => TLS?"
     )
 
 
@@ -104,7 +103,7 @@ def test_summarize_frame_decodes_tcp_over_ipv6() -> None:
 
     segment = seal(make_tcp(flags=0x12, ack=1001), "2001:db8::1", "2001:db8::2", 6)
     line = summarize_frame(_eth_frame("86dd", make_ipv6(payload=segment, next_header=6)))
-    assert line.endswith("51514 -> 443 [SYN,ACK] seq=1000 ack=1001 win=64240 len=0")
+    assert line.endswith("51514 -> 443 [SYN,ACK] seq=1000 ack=1001 win=64240 len=0  => TLS?")
 
 
 def test_summarize_frame_decodes_udp() -> None:
@@ -114,8 +113,7 @@ def test_summarize_frame_decodes_udp() -> None:
 
     datagram = seal(make_udp(payload=b"hello"), "192.168.1.10", "192.168.1.1", 17)
     line = summarize_frame(_eth_frame("0800", make_ipv4(payload=datagram, proto=17)))
-    assert line.endswith("UDP  ttl=64  40000 -> 53 len=5")
-
+    assert line.endswith("UDP  ttl=64  40000 -> 53 len=5  => DNS?")
 
 def test_udp_zero_checksum_is_fine_over_ipv4_but_bad_over_ipv6() -> None:
     from tests.test_ipv4 import make_ipv4
@@ -154,3 +152,40 @@ def test_summarize_frame_does_not_decode_ip_fragments() -> None:
     line = summarize_frame(_eth_frame("0800", make_ipv4(payload=make_tcp(), flags_frag=0x2000)))
     assert "fragment(" in line
     assert "51514" not in line
+
+def test_summarize_frame_identifies_http_by_payload_on_any_port() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_tcp import make_tcp
+    from tests.test_transport import seal
+
+    request = b"GET /index.html HTTP/1.1\r\nHost: x\r\n\r\n"
+    segment = seal(make_tcp(flags=0x18, dst_port=8081, payload=request),
+                   "192.168.1.10", "192.168.1.1", 6)
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=segment)))
+    assert line.endswith(f"len={len(request)}  => HTTP GET /index.html")
+
+
+def test_summarize_frame_identifies_dns_query() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_protocols import make_dns
+    from tests.test_transport import seal
+    from tests.test_udp import make_udp
+
+    message = make_dns()
+    datagram = seal(make_udp(payload=message), "192.168.1.10", "192.168.1.1", 17)
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=datagram, proto=17)))
+    assert line.endswith(f"40000 -> 53 len={len(message)}  => DNS query A example.com")
+
+
+def test_summarize_frame_describes_icmp() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_ipv6 import make_ipv6
+
+    ping = bytes([8, 0, 0, 0, 0, 1, 0, 1]) + b"abcd"
+    assert summarize_frame(_eth_frame("0800", make_ipv4(payload=ping, proto=1))).endswith(
+        "ICMP  ttl=64  echo request"
+    )
+    neighbor = summarize_frame(_eth_frame("86dd", make_ipv6(payload=bytes([135, 0, 0, 0]), next_header=58)))
+    assert neighbor.endswith("ICMPv6  hlim=64  neighbor solicitation")
+    truncated = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"\x08", proto=1)))
+    assert truncated.endswith("ICMP  ttl=64  truncated")
