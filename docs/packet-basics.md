@@ -183,3 +183,38 @@ Credentials (FTP PASS) are never shown.
   DHCPv6, FTP data connections, DNS on non-standard ports.
 - A fake banner or header defeats identification; this is a heuristic, not a security control.
 - ICMP checksums are not verified.
+
+## Packet filters 
+Filters are display filters: every packet is received and parsed, then tested.
+(tcpdump instead compiles a BPF program that runs in the kernel.)
+
+Grammar, loosest to tightest:
+    or_expr  := and_expr { "or" and_expr }
+    and_expr := not_expr { "and" not_expr }
+    not_expr := "not" not_expr | "(" or_expr ")" | term
+Keywords and values are case-insensitive. Adjacent terms need an explicit and/or.
+
+| Term | Meaning |
+|---|---|
+| `ip`, `ip4`/`ipv4`, `ip6`/`ipv6`, `arp` | EtherType of the frame |
+| `tcp`, `udp` | IP protocol / next header is 6 / 17 |
+| `icmp`, `icmp6`/`icmpv6` | IPv4 protocol 1 / IPv6 next header 58 |
+| `http`, `tls`, `ssh`, `ftp`, `dns`, `dhcp` | Identified by payload signature (a port hint does not count) |
+| `src=`, `dst=`, `host=` | Address or CIDR network (IPv4 or IPv6); `host` matches either side |
+| `sport=`, `dport=`, `port=` | TCP/UDP port 0-65535; `port` matches either side |
+| `flags=syn,ack` | All listed TCP flags set (fin syn rst psh ack urg ece cwr ns) |
+| `proto=` | Any protocol word above, or an IP protocol number 0-255 |
+
+ARP packets use the sender IP as `src` and the target IP as `dst`.
+Missing fields never match, but `not` inverts that: `not dport=443` also matches ARP.
+`!=`, `&&` and `||` are not supported; use `not`, `and`, `or`.
+Examples: `flags=syn and not flags=ack` (new connections), `udp or tcp and dport=443`
+(precedence: and binds tighter than or), `src=10.0.0.0/8 and not arp`.
+
+## Limitations 
+- Display filtering only: unmatched packets still cost a kernel-to-user copy, so a very busy
+  link can drop packets (no BPF attachment).
+- Fragments have no ports or flags, so port and flag filters never match them.
+- IPv6 extension headers hide the transport header, so `tcp`/`udp` miss those packets.
+- No MAC-address or length filters, no port ranges, no connection-level filters.
+- Filtering parses each packet separately from the display code (unified in Phase 9).
