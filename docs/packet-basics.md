@@ -148,3 +148,38 @@ Checksum offload makes locally generated and loopback traffic look "bad".
 - The window is shown unscaled.
 - IPv6 extension headers are not walked, so TCP/UDP behind them is not reached.
 - Checksum failures are reported, not enforced, because of offload.
+
+
+## Protocol identification
+Evidence, strongest first: IP protocol number (ICMP), payload signature, port hint.
+A port alone never gives a confirmed result; it is shown as `NAME?`.
+Payload beats port. Weak signatures (FTP text replies look like SMTP's) also need the port.
+
+| Protocol | How it is recognized |
+|---|---|
+| ICMP / ICMPv6 | IP protocol 1 / 58; type and code named from the first two bytes |
+| TLS | 5-byte record header: type 20-23, version 0x0300-0x0304, length 1..18432 |
+| SSH | Banner line `SSH-<ver>-<software>[ comments]\r\n` (first packet only) |
+| HTTP/1.x | Full request line (`METHOD target HTTP/1.x`) or status line |
+| FTP | Port 21 plus command or reply text; arguments never displayed |
+| DNS | Port 53; header sanity, counts must fit the packet, first question parses |
+| DHCP | Ports 67/68; BOOTP header, magic cookie 63 82 53 63 at offset 236, option 53 |
+
+## DNS header and names
+12 bytes: ID, flags (QR, opcode, AA, TC, RD, RA, Z, AD, CD, RCODE), then four counts.
+Names are length-prefixed labels ending in a zero byte. Length bytes with the top
+two bits set are compression pointers; we reject them instead of following them.
+
+## Safe display
+Everything from the network is sanitized (printable ASCII only, truncated)
+before printing, so crafted packets cannot inject terminal escape sequences.
+Credentials (FTP PASS) are never shown.
+
+## Limitations 
+- No connection tracking or stream reassembly: only the packet that contains a
+  signature is identified; later encrypted packets show a port hint at most.
+- Signatures split across TCP segments are missed.
+- Not detected: HTTP/2, HTTP/3/QUIC, DNS over HTTPS (looks like TLS), mDNS, LLMNR,
+  DHCPv6, FTP data connections, DNS on non-standard ports.
+- A fake banner or header defeats identification; this is a heuristic, not a security control.
+- ICMP checksums are not verified.
