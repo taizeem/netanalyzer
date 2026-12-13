@@ -97,3 +97,54 @@ TCP/UDP/ICMP header. is_fragment = MF set or offset > 0.
 - IPv6 jumbograms are not supported.
 - IPv4 packets with total_length 0 (seen with some offload setups) are reported malformed.
 - No fragment reassembly.
+
+
+
+## TCP header (20-60 bytes)
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | Source port |
+| 2 | 2 | Destination port |
+| 4 | 4 | Sequence number |
+| 8 | 4 | Acknowledgment number |
+| 12 | 4 bits | Data offset (32-bit words; header = offset * 4) |
+| 12-13 | 9 bits | Flags: NS (low bit of byte 12), CWR ECE URG ACK PSH RST SYN FIN (byte 13) |
+| 14 | 2 | Window |
+| 16 | 2 | Checksum |
+| 18 | 2 | Urgent pointer |
+| 20 | 0-40 | Options |
+
+TCP has no length field: payload length = IP payload length - header length.
+Validation order: length >= 20, data offset >= 5, offset*4 <= bytes available.
+
+Flag masks: FIN 0x01, SYN 0x02, RST 0x04, PSH 0x08, ACK 0x10, URG 0x20, ECE 0x40, CWR 0x80, NS 0x100.
+
+Sequence numbers count bytes. SYN and FIN each consume one number.
+ack = next byte expected. Handshake: SYN(seq=x) -> SYN,ACK(seq=y, ack=x+1) -> ACK(seq=x+1, ack=y+1).
+
+## TCP options
+Kind 0 = end of list, kind 1 = NOP (both single bytes). Every other option is
+kind, length, data, where length counts all three. Length < 2 or a length that
+runs past the options area is malformed.
+Common kinds: 2 MSS, 3 window scale, 4 SACK permitted, 5 SACK, 8 timestamps.
+
+## UDP header (8 bytes)
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | Source port |
+| 2 | 2 | Destination port |
+| 4 | 2 | Length (header + data, >= 8) |
+| 6 | 2 | Checksum (0 = none over IPv4; mandatory over IPv6) |
+
+## TCP/UDP checksum
+Ones' complement checksum over a pseudo-header + segment.
+IPv4 pseudo-header: src(4) dst(4) zero(1) protocol(1) length(2).
+IPv6 pseudo-header: src(16) dst(16) length(4) zeros(3) next header(1).
+Checksum offload makes locally generated and loopback traffic look "bad".
+
+## Limitations
+- IP fragments are not decoded; there is no fragment or TCP stream reassembly.
+- Sequence numbers are raw (not relative to the ISN); there is no connection tracking.
+- The window is shown unscaled.
+- IPv6 extension headers are not walked, so TCP/UDP behind them is not reached.
+- Checksum failures are reported, not enforced, because of offload.
