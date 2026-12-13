@@ -1,6 +1,7 @@
 import argparse
 import sys
 from datetime import datetime
+import ipaddress
 
 from netanalyzer.capture import (
     CaptureError,
@@ -14,6 +15,11 @@ from netanalyzer.ethernet import EtherType, MalformedFrameError, format_mac, par
 
 from netanalyzer.ipv4 import IPv4Error, parse_ipv4
 from netanalyzer.ipv6 import IPv6Error, parse_ipv6
+
+from netanalyzer.ipproto import IpProtocol
+from netanalyzer.tcp import TcpError, TcpFlags, parse_tcp, parse_tcp_options
+from netanalyzer.transport import IPAddress, verify_transport_checksum
+from netanalyzer.udp import UdpError, parse_udp
 
 
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
@@ -38,6 +44,49 @@ def _summarize_arp(payload: bytes) -> str:
     except ArpError as exc:
         return f"[bad ARP: {exc}]"
 
+def _describe_tcp(src: IPAddress, dst: IPAddress, segment: bytes) -> str:
+    try:
+        tcp = parse_tcp(segment)
+    except TcpError as exc:
+        return f"[bad TCP: {exc}]"
+    text = (
+        f"{tcp.src_port} -> {tcp.dst_port} [{tcp.flag_string}] "
+        f"seq={tcp.seq} ack={tcp.ack} win={tcp.window} len={len(tcp.payload)}"
+    )
+    if tcp.flags & TcpFlags.SYN:  # handshake options (MSS, window scale...) are the interesting ones
+        try:
+            options = parse_tcp_options(tcp.options)
+        except TcpError as exc:
+            text += f" [bad options: {exc}]"
+        else:
+            if options:
+                text += " opts=[" + ",".join(str(option) for option in options) + "]"
+    if not verify_transport_checksum(src, dst, IpProtocol.TCP, segment):
+        text += " [bad tcp checksum]"
+    return text
+
+
+def _describe_udp(src: IPAddress, dst: IPAddress, segment: bytes) -> str:
+    try:
+        udp = parse_udp(segment)
+    except UdpError as exc:
+        return f"[bad UDP: {exc}]"
+    text = f"{udp.src_port} -> {udp.dst_port} len={len(udp.payload)}"
+    # Over IPv4 a zero checksum means "not computed"; over IPv6 it is invalid.
+    unchecked = udp.checksum == 0 and isinstance(src, ipaddress.IPv4Address)
+    if not unchecked and not verify_transport_checksum(
+        src, dst, IpProtocol.UDP, segment[: udp.length]
+    ):
+        text += " [bad udp checksum]"
+    return text
+
+
+def _summarize_transport(protocol: int, segment: bytes, src: IPAddress, dst: IPAddress) -> str:
+    if protocol == IpProtocol.TCP:
+        return _describe_tcp(src, dst, segment)
+    if protocol == IpProtocol.UDP:
+        return _describe_udp(src, dst, segment)
+    return ""
 
 def _summarize_ipv4(payload: bytes) -> str:
     try:
@@ -46,10 +95,16 @@ def _summarize_ipv4(payload: bytes) -> str:
         return f"[bad IPv4: {exc}]"
     text = f"{packet.src} -> {packet.dst}  {packet.protocol_name}  ttl={packet.ttl}"
     if packet.is_fragment:
+        # Only the offset-0 fragment holds a transport header, and its length
+        # fields describe the whole datagram, so we do not decode fragments.
         text += (
             f"  fragment(id={packet.identification}, "
             f"offset={packet.fragment_offset}, more={packet.more_fragments})"
         )
+    else:
+        detail = _summarize_transport(packet.protocol, packet.payload, packet.src, packet.dst)
+        if detail:
+            text += f"  {detail}"
     if not packet.checksum_ok:
         text += "  [bad checksum]"
     return text
@@ -60,7 +115,11 @@ def _summarize_ipv6(payload: bytes) -> str:
         packet = parse_ipv6(payload)
     except IPv6Error as exc:
         return f"[bad IPv6: {exc}]"
-    return f"{packet.src} -> {packet.dst}  {packet.next_header_name}  hlim={packet.hop_limit}"
+    text = f"{packet.src} -> {packet.dst}  {packet.next_header_name}  hlim={packet.hop_limit}"
+    detail = _summarize_transport(packet.next_header, packet.payload, packet.src, packet.dst)
+    if detail:
+        text += f"  {detail}"
+    return text
 
 
 def summarize_frame(data: bytes) -> str:

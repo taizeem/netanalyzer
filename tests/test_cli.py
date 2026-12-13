@@ -32,10 +32,10 @@ def test_summarize_frame_describes_an_undecoded_ethertype() -> None:
 def test_summarize_frame_decodes_ipv4() -> None:
     from tests.test_ipv4 import make_ipv4
 
-    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"x" * 20) + bytes(6)))
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"x" * 20, proto=1) + bytes(6)))
     assert line == (
         "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv4  "
-        "192.168.1.10 -> 192.168.1.1  TCP  ttl=64"
+        "192.168.1.10 -> 192.168.1.1  ICMP  ttl=64"
     )
 
 
@@ -56,10 +56,10 @@ def test_summarize_frame_survives_a_truncated_ip_header() -> None:
 def test_summarize_frame_decodes_ipv6() -> None:
     from tests.test_ipv6 import make_ipv6
 
-    line = summarize_frame(_eth_frame("86dd", make_ipv6(next_header=6)))
+    line = summarize_frame(_eth_frame("86dd", make_ipv6(next_header=58)))
     assert line == (
         "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv6  "
-        "2001:db8::1 -> 2001:db8::2  TCP  hlim=64"
+        "2001:db8::1 -> 2001:db8::2  ICMPv6  hlim=64"
     )
 
 def test_summarize_frame_reports_malformed_input_without_raising() -> None:
@@ -81,3 +81,76 @@ def test_summarize_frame_decodes_arp_request() -> None:
 def test_summarize_frame_survives_a_truncated_arp_payload() -> None:
     line = summarize_frame(_arp_frame(b"\x00\x01\x08\x00"))
     assert "bad ARP" in line
+
+def test_summarize_frame_decodes_a_tcp_syn_with_options() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_tcp import make_tcp
+    from tests.test_transport import seal
+
+    segment = seal(make_tcp(flags=0x02, options=bytes.fromhex("020405b4")),
+                   "192.168.1.10", "192.168.1.1", 6)
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=segment)))
+    assert line == (
+        "00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  IPv4  "
+        "192.168.1.10 -> 192.168.1.1  TCP  ttl=64  "
+        "51514 -> 443 [SYN] seq=1000 ack=0 win=64240 len=0 opts=[MSS=1460]"
+    )
+
+
+def test_summarize_frame_decodes_tcp_over_ipv6() -> None:
+    from tests.test_ipv6 import make_ipv6
+    from tests.test_tcp import make_tcp
+    from tests.test_transport import seal
+
+    segment = seal(make_tcp(flags=0x12, ack=1001), "2001:db8::1", "2001:db8::2", 6)
+    line = summarize_frame(_eth_frame("86dd", make_ipv6(payload=segment, next_header=6)))
+    assert line.endswith("51514 -> 443 [SYN,ACK] seq=1000 ack=1001 win=64240 len=0")
+
+
+def test_summarize_frame_decodes_udp() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_transport import seal
+    from tests.test_udp import make_udp
+
+    datagram = seal(make_udp(payload=b"hello"), "192.168.1.10", "192.168.1.1", 17)
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=datagram, proto=17)))
+    assert line.endswith("UDP  ttl=64  40000 -> 53 len=5")
+
+
+def test_udp_zero_checksum_is_fine_over_ipv4_but_bad_over_ipv6() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_ipv6 import make_ipv6
+    from tests.test_udp import make_udp
+
+    v4 = summarize_frame(_eth_frame("0800", make_ipv4(payload=make_udp(payload=b"hi"), proto=17)))
+    assert "checksum" not in v4
+    v6 = summarize_frame(_eth_frame("86dd", make_ipv6(payload=make_udp(payload=b"hi"), next_header=17)))
+    assert "[bad udp checksum]" in v6
+
+
+def test_summarize_frame_flags_a_corrupted_tcp_segment() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_tcp import make_tcp
+    from tests.test_transport import seal
+
+    segment = bytearray(seal(make_tcp(payload=b"data"), "192.168.1.10", "192.168.1.1", 6))
+    segment[-1] ^= 0x01
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=bytes(segment))))
+    assert "[bad tcp checksum]" in line
+    assert "[bad checksum]" not in line  # the IP header itself is fine
+
+
+def test_summarize_frame_survives_truncated_transport_headers() -> None:
+    from tests.test_ipv4 import make_ipv4
+
+    assert "bad TCP" in summarize_frame(_eth_frame("0800", make_ipv4(payload=b"\x00\x01")))
+    assert "bad UDP" in summarize_frame(_eth_frame("0800", make_ipv4(payload=b"\x00\x01", proto=17)))
+
+
+def test_summarize_frame_does_not_decode_ip_fragments() -> None:
+    from tests.test_ipv4 import make_ipv4
+    from tests.test_tcp import make_tcp
+
+    line = summarize_frame(_eth_frame("0800", make_ipv4(payload=make_tcp(), flags_frag=0x2000)))
+    assert "fragment(" in line
+    assert "51514" not in line
