@@ -40,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--list-interfaces", action="store_true", help="list interfaces and exit"
     )
+    parser.add_argument(
+        "-f", "--filter", metavar="EXPR",
+        help='show only matching packets, e.g. "tcp and dport=443" (see README)',
+    )
     return parser
 
 def _summarize_arp(payload: bytes) -> str:
