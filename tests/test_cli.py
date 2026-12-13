@@ -1,9 +1,91 @@
 import pytest
+from typing import Any
 
 from netanalyzer.__main__ import main
 from netanalyzer.__main__ import summarize_frame
+from tests.frames import arp_frame, tcp_frame, udp_frame
 
 
+
+class _ScriptedSocket:
+    """Stands in for a capture socket: hands out scripted frames, then simulates Ctrl+C."""
+
+    def __init__(self, frames: list[bytes]) -> None:
+        self.frames = list(frames)
+
+    def __enter__(self) -> "_ScriptedSocket":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def recvfrom(self, bufsize: int) -> tuple[bytes, Any]:
+        if not self.frames:
+            raise KeyboardInterrupt
+        return self.frames.pop(0), ("eth0", 0x0800, 0, 1, b"")
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, frames: list[bytes], argv: list[str]) -> int:
+    monkeypatch.setattr(
+        "netanalyzer.__main__.open_capture_socket",
+        lambda interface=None: _ScriptedSocket(frames),
+    )
+    return main(argv)
+
+
+def test_filter_hides_non_matching_packets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [udp_frame(), tcp_frame(), arp_frame()], ["--filter", "tcp"]) == 0
+    out = capsys.readouterr().out
+    assert "51514 -> 443" in out
+    assert "40000 -> 53" not in out
+    assert "ARP" not in out
+    assert any(line.startswith("    2  ") for line in out.splitlines())  # capture index, not match index
+    assert "Captured 3 packets, 1 matched the filter" in out
+
+
+def test_count_limits_matching_packets_not_all_packets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    frames = [tcp_frame(), udp_frame(), udp_frame(sport=40001)]
+    assert _run(monkeypatch, frames, ["--filter", "udp", "-c", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "40000 -> 53" in out and "40001" not in out
+    assert "Captured 2 packets, 1 matched the filter" in out
+
+
+def test_without_a_filter_everything_is_shown(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [tcp_frame(), udp_frame()], []) == 0
+    out = capsys.readouterr().out
+    assert "Captured 2 packets" in out and "matched" not in out
+
+
+def test_malformed_frames_do_not_crash_a_filtered_capture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [b"\x01\x02", tcp_frame()], ["--filter", "not tcp"]) == 0
+    out = capsys.readouterr().out
+    assert "[malformed" in out
+    assert "Captured 2 packets, 1 matched the filter" in out
+
+
+def test_invalid_filter_is_a_usage_error_before_any_socket_is_opened(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def must_not_open(interface: str | None = None) -> None:
+        raise AssertionError("the socket must not be opened for an invalid filter")
+
+    monkeypatch.setattr("netanalyzer.__main__.open_capture_socket", must_not_open)
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--filter", "tcp and"])
+    assert exc_info.value.code == 2
+    assert "invalid filter" in capsys.readouterr().err
+
+
+    
 def test_list_interfaces_prints_loopback(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--list-interfaces"]) == 0
     assert "lo" in capsys.readouterr().out.splitlines()

@@ -23,6 +23,9 @@ from netanalyzer.udp import UdpError, parse_udp
 
 from netanalyzer.protocols import identify_icmp, identify_tcp, identify_udp
 
+from netanalyzer.filters import FilterError, compile_filter
+from netanalyzer.packetinfo import extract_info
+
 HEX_DUMP_LIMIT = 128  # bytes shown per packet with --hex, to avoid flooding the terminal
 
 
@@ -163,33 +166,51 @@ def main(argv: list[str] | None = None) -> int:
     if args.count is not None and args.count < 1:
         parser.error("--count must be at least 1")
 
+    # Compile the filter before opening the socket, so a typo is reported
+    # immediately and does not need root.
+    packet_filter = None
+    if args.filter is not None:
+        try:
+            packet_filter = compile_filter(args.filter)
+        except FilterError as exc:
+            parser.error(f"invalid filter: {exc}")
+
     try:
         sock = open_capture_socket(args.interface)
     except CaptureError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    captured = 0
+    seen = 0  # every packet received; also the number column, so filtering leaves gaps
+    shown = 0  # packets that matched the filter (all of them when there is no filter)
     print(f"Capturing on {args.interface or 'all interfaces'} (Ctrl+C to stop)")
     try:
         with sock:
-            for packet in capture_packets(sock, args.count):
-                captured += 1
+            for packet in capture_packets(sock):
+                seen += 1
+                if packet_filter is not None and not packet_filter(extract_info(packet.data)):
+                    continue
+                shown += 1
                 when = datetime.fromtimestamp(packet.timestamp).strftime("%H:%M:%S.%f")
                 print(
-                    f"{captured:>5}  {when}  {packet.interface:<10} "
+                    f"{seen:>5}  {when}  {packet.interface:<10} "
                     f"{len(packet.data):>6} bytes  {summarize_frame(packet.data)}"
                 )
                 if args.hex:
                     for line in hexdump(packet.data[:HEX_DUMP_LIMIT]).splitlines():
                         print(f"        {line}")
+                if args.count is not None and shown >= args.count:
+                    break
     except KeyboardInterrupt:
         print()  # move past the "^C" the terminal echoed
     except CaptureError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Captured {captured} packets")
+    if packet_filter is None:
+        print(f"Captured {seen} packets")
+    else:
+        print(f"Captured {seen} packets, {shown} matched the filter")
     return 0
 
 
