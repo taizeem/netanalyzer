@@ -31,6 +31,7 @@ def _drain(sock: socket.socket) -> list[bytes]:
 
 def _tcp_segments(frames: list[bytes], port: int) -> list[TcpSegment]:
     segments: list[TcpSegment] = []
+    seen: set[tuple[int, int, int, int, int, bytes]] = set()
     for frame in frames:
         try:
             ethernet = parse_ethernet(frame)
@@ -42,8 +43,13 @@ def _tcp_segments(frames: list[bytes], port: int) -> list[TcpSegment]:
             tcp = parse_tcp(ip.payload)
         except (MalformedFrameError, IPv4Error, TcpError):
             continue
-        if port in (tcp.src_port, tcp.dst_port):
-            segments.append(tcp)
+        if port not in (tcp.src_port, tcp.dst_port):
+            continue
+        key = (tcp.src_port, tcp.dst_port, tcp.seq, tcp.ack, int(tcp.flags), tcp.payload)
+        if key in seen:  # the same segment captured twice is not a new segment
+            continue
+        seen.add(key)
+        segments.append(tcp)
     return segments
 
 
@@ -61,12 +67,20 @@ def test_live_tcp_conversation_follows_the_handshake_arithmetic() -> None:
                 assert conn.recv(5) == b"hello"
         segments = _tcp_segments(_drain(sock), port)
 
-    syn, synack, ack = segments[0], segments[1], segments[2]
-    assert syn.flags == TcpFlags.SYN and syn.dst_port == port
-    assert synack.flags == TcpFlags.SYN | TcpFlags.ACK and synack.src_port == port
+    listing = [(s.src_port, s.dst_port, s.flag_string, s.seq, s.ack) for s in segments]
+    syn = next((s for s in segments if s.flags == TcpFlags.SYN), None)
+    assert syn is not None, f"no SYN captured: {listing}"
+    synack = next((s for s in segments if s.flags == TcpFlags.SYN | TcpFlags.ACK), None)
+    assert synack is not None, f"no SYN,ACK captured: {listing}"
+    ack = next(
+        (s for s in segments
+         if s.flags == TcpFlags.ACK and s.src_port == syn.src_port and s.seq == (syn.seq + 1) & MASK),
+        None,
+    )
+    assert ack is not None, f"no handshake ACK captured: {listing}"
+
+    assert syn.dst_port == port and synack.src_port == port
     assert synack.ack == (syn.seq + 1) & MASK  # a SYN consumes one sequence number
-    assert ack.flags == TcpFlags.ACK
-    assert ack.seq == (syn.seq + 1) & MASK
     assert ack.ack == (synack.seq + 1) & MASK
 
     (data,) = [s for s in segments if s.payload == b"hello"]
