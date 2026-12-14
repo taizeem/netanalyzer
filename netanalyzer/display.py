@@ -14,6 +14,8 @@ from rich.text import Text
 from netanalyzer.records import PacketRecord
 from netanalyzer.statistics import Statistics
 
+
+PacketRow = Text
 ENDPOINT_WIDTH = 21
 PROTOCOL_WIDTH = 8
 
@@ -39,7 +41,10 @@ def printable(text: str) -> str:
 
 
 def format_time(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp).strftime("%H:%M:%S.%f")
+    try:
+        return datetime.fromtimestamp(timestamp).strftime("%H:%M:%S.%f")
+    except (OverflowError, OSError, ValueError):  # NaN, huge or negative values from a hostile file
+        return "??:??:??.??????"
 
 
 def format_endpoint(address: str, port: int | None) -> str:
@@ -66,16 +71,21 @@ class PacketPrinter:
     def __init__(self, console: Console | None = None) -> None:
         self.console = console if console is not None else Console()
 
-    def header(self) -> None:
-        text = Text(
-            f"{'No.':>5}  {'Time':<15}  {'Source':<{ENDPOINT_WIDTH}}  "
-            f"{'Destination':<{ENDPOINT_WIDTH}}  {'Proto':<{PROTOCOL_WIDTH}} {'Len':>6}  Info",
-            style="bold",
-        )
+    def emit(self, line: PacketRow) -> None:
         # soft_wrap: no word wrapping or cropping, so long Info text is never cut
-        self.console.print(text, soft_wrap=True, highlight=False)
+        self.console.print(line, soft_wrap=True, highlight=False)
 
-    def packet(self, record: PacketRecord) -> None:
+    def header(self) -> None:
+        self.emit(
+            Text(
+                f"{'No.':>5}  {'Time':<15}  {'Source':<{ENDPOINT_WIDTH}}  "
+                f"{'Destination':<{ENDPOINT_WIDTH}}  {'Proto':<{PROTOCOL_WIDTH}} {'Len':>6}  Info",
+                style="bold",
+            )
+        )
+
+    def render(self, record: PacketRecord) -> PacketRow:
+        """Build a row without printing it, so building and printing can fail separately."""
         src = printable(format_endpoint(record.src, record.src_port))
         dst = printable(format_endpoint(record.dst, record.dst_port))
         protocol = printable(record.protocol)
@@ -86,7 +96,10 @@ class PacketPrinter:
         line.append(f"{protocol:<{PROTOCOL_WIDTH}}", style=_PROTOCOL_STYLES.get(protocol, ""))
         line.append(f" {record.length:>6}  ")
         line.append(printable(record.summary))
-        self.console.print(line, soft_wrap=True, highlight=False)
+        return line
+
+    def packet(self, record: PacketRecord) -> None:
+        self.emit(self.render(record))
 
 
 def _ranking(title: str, first_column: str, rows: list[tuple[str, int]], total: int) -> Table:
