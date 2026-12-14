@@ -217,4 +217,27 @@ Examples: `flags=syn and not flags=ack` (new connections), `udp or tcp and dport
 - Fragments have no ports or flags, so port and flag filters never match them.
 - IPv6 extension headers hide the transport header, so `tcp`/`udp` miss those packets.
 - No MAC-address or length filters, no port ranges, no connection-level filters.
-- Filtering parses each packet separately from the display code (unified in Phase 9).
+- Filtering parses each packet separately from the display code 
+
+## Display and statistics 
+Pipeline: bytes -> extract_info() (shared by filter and record) -> PacketRecord ->
+Statistics / PacketPrinter. Rich is imported only in display.py.
+
+Protocol column = highest layer proven by the bytes: verified application protocol,
+then IP protocol, then ARP/IPv4/IPv6, then a hex EtherType, then Malformed.
+A port guess ("TLS?") never appears there or in the statistics.
+
+Statistics: total packets, total bytes (frame sizes as delivered to the socket),
+packets per protocol, top source/destination addresses. Address tables are capped at
+10,000 distinct addresses so a scan with random sources cannot exhaust memory;
+skipped entries are reported.
+
+Terminal safety: network-derived text is rendered with rich.text.Text (never as
+markup) and non-printable characters are replaced with '.'.
+
+## Limitations 
+- Displayed packets are parsed twice (structure for filtering, text for the Info column).
+- Top talkers are only as trustworthy as the source field (spoofing, NAT).
+- Offloads can make frame lengths exceed the MTU, which inflates byte totals.
+- No live-updating table; rows stream and statistics print at the end.
+- Timestamps are taken in user space after recvfrom
