@@ -1,19 +1,23 @@
 from pathlib import Path
 import pytest
+import signal
+import struct
 from typing import Any
 
 from netanalyzer.__main__ import main
 from netanalyzer.__main__ import summarize_frame
 from tests.frames import arp_frame, tcp_frame, udp_frame
 from netanalyzer.pcap import create_pcap
+from netanalyzer.display import PacketPrinter
 
 
 
 class _ScriptedSocket:
     """Stands in for a capture socket: hands out scripted frames, then simulates Ctrl+C."""
 
-    def __init__(self, frames: list[bytes]) -> None:
+    def __init__(self, frames: list[bytes], drops: int = 0) -> None:
         self.frames = list(frames)
+        self.drops = drops
 
     def __enter__(self) -> "_ScriptedSocket":
         return self
@@ -26,11 +30,16 @@ class _ScriptedSocket:
             raise KeyboardInterrupt
         return self.frames.pop(0), ("eth0", 0x0800, 0, 1, b"")
 
+    def getsockopt(self, level: int, optname: int, buflen: int) -> bytes:
+        return struct.pack("=II", 0, self.drops)
 
-def _run(monkeypatch: pytest.MonkeyPatch, frames: list[bytes], argv: list[str]) -> int:
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, frames: list[bytes], argv: list[str], drops: int = 0
+) -> int:
     monkeypatch.setattr(
         "netanalyzer.__main__.open_capture_socket",
-        lambda interface=None: _ScriptedSocket(frames),
+        lambda interface=None: _ScriptedSocket(frames, drops),
     )
     return main(argv)
 
@@ -438,3 +447,92 @@ def test_extreme_timestamps_do_not_crash_the_display(
     path.write_bytes(build_file([(0, 0, tcp_frame(), None), (0xFFFFFFFF, 999_999, tcp_frame(), None)]))
     assert main(["-r", str(path)]) == 0
     assert "Read 2 packets" in capsys.readouterr().out
+
+def test_internal_error_on_one_packet_is_contained(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import netanalyzer.__main__ as cli
+
+    real_extract = cli.extract_info
+    calls = {"count": 0}
+
+    def flaky(data: bytes):  # type: ignore[no-untyped-def]
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("simulated parser bug")
+        return real_extract(data)
+
+    monkeypatch.setattr(cli, "extract_info", flaky)
+    frames = [tcp_frame(), udp_frame(), tcp_frame(sport=1)]
+    assert _run(monkeypatch, frames, []) == 0
+    captured = capsys.readouterr()
+    assert "internal error on packet 2" in captured.err
+    assert "RuntimeError: simulated parser bug" in captured.err
+    assert "51514 -> 443 [SYN]" in captured.out  # packet 1
+    assert "1 -> 443 [SYN]" in captured.out  # packet 3 still processed
+    assert "40000 -> 53" not in captured.out  # the failed packet is not shown
+    assert "Captured 3 packets" in captured.out
+    assert "1 packets could not be analyzed" in captured.err
+
+
+def test_internal_error_reports_are_rate_limited(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import netanalyzer.__main__ as cli
+
+    def always_fails(data: bytes):  # type: ignore[no-untyped-def]
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(cli, "extract_info", always_fails)
+    assert _run(monkeypatch, [tcp_frame()] * 20, []) == 0
+    err = capsys.readouterr().err
+    assert err.count("internal error on packet") == cli.MAX_ERROR_REPORTS
+    assert "further internal errors will be counted but not shown" in err
+    assert "20 packets could not be analyzed" in err
+
+
+def test_a_broken_pipe_ends_the_run_quietly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def closed_pipe(self: PacketPrinter, line: object) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(PacketPrinter, "emit", closed_pipe)
+    assert _run(monkeypatch, [tcp_frame()], []) == 0
+    assert "error" not in capsys.readouterr().err
+
+
+def test_kernel_drops_are_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [tcp_frame()], [], drops=42) == 0
+    assert "kernel dropped 42 packets" in capsys.readouterr().err
+
+
+def test_no_drop_warning_when_nothing_was_dropped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [tcp_frame()], [], drops=0) == 0
+    assert "dropped" not in capsys.readouterr().err
+
+
+def test_non_ethernet_interface_gets_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("netanalyzer.__main__.interface_link_type", lambda name: 65534)
+    assert _run(monkeypatch, [tcp_frame()], ["-i", "tun0"]) == 0
+    assert "tun0 is not an Ethernet interface" in capsys.readouterr().err
+
+
+def test_ethernet_interface_gets_no_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("netanalyzer.__main__.interface_link_type", lambda name: 1)
+    assert _run(monkeypatch, [tcp_frame()], ["-i", "eth0"]) == 0
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_main_restores_the_sigterm_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    assert _run(monkeypatch, [tcp_frame()], []) == 0
+    assert signal.getsignal(signal.SIGTERM) == before
