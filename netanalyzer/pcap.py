@@ -136,8 +136,7 @@ class PcapWriter:
         if seconds > 0xFFFFFFFF:
             raise ValueError(f"timestamp {timestamp} does not fit in a pcap file")
         stored = data[: self.snaplen]  # snaplen truncation; orig_len keeps the real size
-        self._file.write(self._RECORD.pack(seconds, micros, len(stored), len(data)))
-        self._file.write(stored)
+        self._file.write(self._RECORD.pack(seconds, micros, len(stored), len(data)) + stored)
         self._file.flush()
 
     def close(self) -> None:

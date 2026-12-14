@@ -5,6 +5,7 @@ import stat
 import struct
 
 import pytest
+from pathlib import Path
 
 from netanalyzer.capture import CapturedPacket
 from netanalyzer.packetinfo import extract_info
@@ -247,3 +248,27 @@ def test_open_pcap_reports_bad_files_and_missing_files(tmp_path: object) -> None
         open_pcap(garbage)
     with pytest.raises(FileNotFoundError):
         open_pcap(tmp_path / "missing.pcap")  # type: ignore[operator]
+
+
+class _RecordingFile:
+    def __init__(self) -> None:
+        self.writes: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(bytes(data))
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_each_packet_is_written_with_a_single_write_call() -> None:
+    recorder = _RecordingFile()
+    writer = PcapWriter(recorder)  # type: ignore[arg-type]
+    assert len(recorder.writes) == 1  # the global header
+    writer.write(1.0, b"abcdef")
+    assert len(recorder.writes) == 2  # record header and data together
+    assert recorder.writes[1][16:] == b"abcdef"
