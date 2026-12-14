@@ -271,3 +271,50 @@ def test_summarize_frame_describes_icmp() -> None:
     assert neighbor.endswith("ICMPv6  hlim=64  neighbor solicitation")
     truncated = summarize_frame(_eth_frame("0800", make_ipv4(payload=b"\x08", proto=1)))
     assert truncated.endswith("ICMP  ttl=64  truncated")
+
+def test_output_is_a_table_with_endpoints_and_ports(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [tcp_frame()], []) == 0
+    out = capsys.readouterr().out
+    assert "Source" in out and "Destination" in out and "Proto" in out
+    assert "192.168.1.10:51514" in out and "192.168.1.1:443" in out
+
+
+def test_stats_are_printed_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    frames = [tcp_frame(), tcp_frame(), udp_frame()]
+    assert _run(monkeypatch, frames, []) == 0
+    assert "Capture statistics" not in capsys.readouterr().out
+
+    assert _run(monkeypatch, frames, ["--stats"]) == 0
+    out = capsys.readouterr().out
+    assert "Capture statistics" in out and "Total packets" in out
+    assert "66.7%" in out and "33.3%" in out
+    assert "192.168.1.10" in out
+
+
+def test_stats_cover_only_packets_that_matched_the_filter(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [tcp_frame(), udp_frame()], ["--filter", "udp", "--stats"]) == 0
+    out = capsys.readouterr().out
+    assert "100.0%" in out
+    assert "Captured 2 packets, 1 matched the filter" in out
+
+
+def test_verbose_adds_the_link_layer_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(monkeypatch, [arp_frame()], ["-v"]) == 0
+    assert "eth0: 00:11:22:33:44:55 -> ff:ff:ff:ff:ff:ff  ARP" in capsys.readouterr().out
+
+
+def test_hostile_markup_in_a_packet_is_displayed_not_interpreted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request = b"GET /[bold]hi[/bold] HTTP/1.1\r\n\r\n"
+    frame = tcp_frame(dport=8081, flags=0x18, payload=request)
+    assert _run(monkeypatch, [frame], []) == 0
+    assert "GET /[bold]hi[/bold]" in capsys.readouterr().out
