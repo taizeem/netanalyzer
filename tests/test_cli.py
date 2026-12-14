@@ -1,9 +1,11 @@
+from pathlib import Path
 import pytest
 from typing import Any
 
 from netanalyzer.__main__ import main
 from netanalyzer.__main__ import summarize_frame
 from tests.frames import arp_frame, tcp_frame, udp_frame
+from netanalyzer.pcap import create_pcap
 
 
 
@@ -318,3 +320,121 @@ def test_hostile_markup_in_a_packet_is_displayed_not_interpreted(
     frame = tcp_frame(dport=8081, flags=0x18, payload=request)
     assert _run(monkeypatch, [frame], []) == 0
     assert "GET /[bold]hi[/bold]" in capsys.readouterr().out
+
+def test_write_saves_only_matching_packets_and_read_replays_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "out.pcap"
+    frames = [tcp_frame(), udp_frame(), udp_frame(sport=40001)]
+    assert _run(monkeypatch, frames, ["--filter", "udp", "-w", str(path)]) == 0
+    assert f"Saved 2 packets to {path}" in capsys.readouterr().out
+
+    assert main(["-r", str(path)]) == 0  # no socket is opened, no root needed
+    out = capsys.readouterr().out
+    assert "40000 -> 53" in out and "40001 -> 53" in out and "51514" not in out
+    assert "Read 2 packets" in out
+
+
+def test_read_supports_filter_count_and_stats(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "all.pcap"
+    assert _run(monkeypatch, [tcp_frame(), udp_frame(), tcp_frame(sport=1)], ["-w", str(path)]) == 0
+    capsys.readouterr()
+
+    assert main(["-r", str(path), "--filter", "tcp", "--stats"]) == 0
+    out = capsys.readouterr().out
+    assert "Read 3 packets, 2 matched the filter" in out
+    assert "Capture statistics" in out and "100.0%" in out
+
+    assert main(["-r", str(path), "-c", "1"]) == 0
+    assert "Read 1 packets" in capsys.readouterr().out
+
+
+def test_read_and_write_together_extract_a_subset(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    source, subset = tmp_path / "source.pcap", tmp_path / "subset.pcap"
+    with create_pcap(source) as writer:
+        for frame in (tcp_frame(), udp_frame(), arp_frame()):
+            writer.write(1.0, frame)
+    assert main(["-r", str(source), "--filter", "arp", "-w", str(subset)]) == 0
+    assert "Saved 1 packets" in capsys.readouterr().out
+    assert main(["-r", str(subset)]) == 0
+    assert "Read 1 packets" in capsys.readouterr().out
+
+
+def test_a_truncated_capture_gives_a_warning_and_keeps_the_good_packets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "cut.pcap"
+    assert _run(monkeypatch, [tcp_frame(), udp_frame()], ["-w", str(path)]) == 0
+    capsys.readouterr()
+    path.write_bytes(path.read_bytes()[:-5])  # the second packet loses its last bytes
+
+    assert main(["-r", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert "warning" in captured.err and "truncated" in captured.err
+    assert "51514 -> 443" in captured.out and "Read 1 packets" in captured.out
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"this is definitely not a capture file", "not a pcap file"),
+        (bytes.fromhex("0a0d0d0a") + bytes(40), "pcapng"),
+        (b"", "too short"),
+    ],
+)
+def test_bad_capture_files_are_reported_not_crashed_on(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, content: bytes, message: str
+) -> None:
+    path = tmp_path / "bad.pcap"
+    path.write_bytes(content)
+    assert main(["-r", str(path)]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_reading_a_missing_file_is_an_error(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert main(["-r", str(tmp_path / "missing.pcap")]) == 1
+    assert "error" in capsys.readouterr().err
+
+
+def test_write_refuses_to_overwrite_an_existing_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "precious.pcap"
+    path.write_bytes(b"precious")
+    assert _run(monkeypatch, [tcp_frame()], ["-w", str(path)]) == 1
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert path.read_bytes() == b"precious"
+
+
+def test_reading_and_writing_the_same_file_cannot_destroy_it(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "same.pcap"
+    with create_pcap(path) as writer:
+        writer.write(1.0, tcp_frame())
+    before = path.read_bytes()
+    assert main(["-r", str(path), "-w", str(path)]) == 1
+    assert path.read_bytes() == before
+
+
+def test_read_cannot_be_combined_with_an_interface(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["-r", str(tmp_path / "x.pcap"), "-i", "lo"])
+    assert exc_info.value.code == 2
+
+
+def test_extreme_timestamps_do_not_crash_the_display(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from tests.test_pcap import build_file
+
+    path = tmp_path / "times.pcap"
+    path.write_bytes(build_file([(0, 0, tcp_frame(), None), (0xFFFFFFFF, 999_999, tcp_frame(), None)]))
+    assert main(["-r", str(path)]) == 0
+    assert "Read 2 packets" in capsys.readouterr().out
