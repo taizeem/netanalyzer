@@ -116,10 +116,11 @@ def capture_packets(
             data, address = sock.recvfrom(RECV_BUFFER_SIZE)
         except TimeoutError:
             raise  # a timeout is not a failure; let the caller decide
-        
         except OSError as exc:
             if exc.errno in _INTERFACE_GONE:
                 raise CaptureError(
                     f"the network interface went down or was removed ({exc.strerror})"
                 ) from exc
-            raise CaptureError(f"receive failed: {exc}") from exc 
+            raise CaptureError(f"receive failed: {exc}") from exc
+        yield CapturedPacket(timestamp=time.time(), interface=address[0], data=data)
+        count += 1
