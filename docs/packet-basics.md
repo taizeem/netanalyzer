@@ -282,3 +282,31 @@ from `tcpdump -i any`), compressed files.
 - Saving from all interfaces can include non-Ethernet devices (VPN/tunnel) mislabelled as Ethernet.
 - The time zone field is ignored (it is 0 in practice). A fraction field out of range is accepted.
 - Output files are flushed per packet (safe on Ctrl+C, but slower than buffered writes).
+
+## Failure handling 
+| Kind | Example | Response |
+|---|---|---|
+| Environment | no CAP_NET_RAW, unknown interface, interface down, disk full | stderr message, exit 1 |
+| Bad input | truncated frame, lying length, corrupt pcap | per-layer exception, partial decode shown |
+| Our bug | unexpected exception while analyzing a packet | contained per packet, counted, reported with bytes |
+| Interruption | Ctrl+C, SIGTERM, `| head` | clean stop, summary, valid output files |
+
+The per-packet guard catches `Exception` only (never BaseException) and wraps parsing and row
+rendering, not printing: an OSError while printing must reach the broken-pipe handler.
+
+Signals: SIGINT -> KeyboardInterrupt. SIGTERM is converted to the same path (default action
+would terminate without cleanup). SIGPIPE is ignored by Python, so a closed pipe raises
+BrokenPipeError, which ends the run quietly.
+
+Packet drops: getsockopt(SOL_PACKET=263, PACKET_STATISTICS=6) returns struct tpacket_stats
+{u32 tp_packets, u32 tp_drops} in native byte order; reading it resets the counters.
+Interface type: /sys/class/net/<name>/type (ARPHRD: 1 Ethernet, 772 loopback; others such as
+65534 for tun/wg carry no Ethernet header).
+
+## Limitations 
+- Packets cut by a snaplen (e.g. `tcpdump -s 96`) decode as "[bad IPv4: packet truncated]";
+  an "allow truncation" mode is not implemented.
+- A packet whose analysis hits an internal error is neither displayed nor saved.
+- An interface that is up but idle is indistinguishable from a broken capture.
+- Drop counts are per socket; drops by the NIC or driver are not visible here (see `ip -s link`).
+- No receive-buffer tuning (SO_RCVBUF) and no kernel-side BPF filtering.
