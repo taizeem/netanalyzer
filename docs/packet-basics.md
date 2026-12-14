@@ -241,3 +241,44 @@ markup) and non-printable characters are replaced with '.'.
 - Offloads can make frame lengths exceed the MTU, which inflates byte totals.
 - No live-updating table; rows stream and statistics print at the end.
 - Timestamps are taken in user space after recvfrom
+
+## PCAP file format
+Global header (24 bytes), then records of: 16-byte record header + packet bytes.
+
+| Global header offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic: 0xA1B2C3D4 (microseconds) or 0xA1B23C4D (nanoseconds) |
+| 4 | 2 | Version major (2) |
+| 6 | 2 | Version minor (4) |
+| 8 | 4 | Time zone offset (signed, always 0) |
+| 12 | 4 | Timestamp accuracy (always 0) |
+| 16 | 4 | Snaplen |
+| 20 | 4 | Link type (1 = Ethernet) |
+
+| Record header offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Timestamp seconds (since 1970, unsigned) |
+| 4 | 4 | Timestamp microseconds (or nanoseconds) |
+| 8 | 4 | Captured length (bytes stored in the file) |
+| 12 | 4 | Original length (bytes on the wire; larger than captured if snaplen cut it) |
+
+Byte order is the writer's native order, not network order. The magic number reveals
+it: `d4 c3 b2 a1` on disk is little-endian, `a1 b2 c3 d4` is big-endian. Readers try both.
+We write little-endian, microsecond files; we read both orders and both resolutions.
+
+Reading untrusted files: the captured length is attacker-controlled. We cap it
+(262,144 bytes) and compare it to the original length before reading, read one
+record at a time, and treat a short read as truncation. A truncated file is normal
+(interrupted capture): packets before the cut are kept and a warning is printed.
+
+Not supported: pcapng, link types other than Ethernet (for example 113, Linux cooked,
+from `tcpdump -i any`), compressed files.
+
+## Limitations
+- The Len column shows the captured length; the original length of snaplen-truncated
+  packets is not displayed.
+- Timestamps come from user space at capture time (after recvfrom), not from the kernel
+  or NIC, so they are slightly late and can jitter under load.
+- Saving from all interfaces can include non-Ethernet devices (VPN/tunnel) mislabelled as Ethernet.
+- The time zone field is ignored (it is 0 in practice). A fraction field out of range is accepted.
+- Output files are flushed per packet (safe on Ctrl+C, but slower than buffered writes).
